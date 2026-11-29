@@ -255,7 +255,6 @@ namespace VideoMixApp
         private static string ClipCombo(Plan p, double speed, string sourceRoot, string introFile)
         {
             var sb = new StringBuilder();
-            string top = (sourceRoot ?? "").TrimEnd('\\', '/');
             double t = 0.0;
             if (!string.IsNullOrEmpty(p.IntroPath) && p.IntroDuration > 0)
             {
@@ -266,14 +265,118 @@ namespace VideoMixApp
             foreach (var c in p.Picked)
             {
                 if (sb.Length > 0) sb.Append('+');
-                string dir = (Path.GetDirectoryName(c.Source) ?? "").TrimEnd('\\', '/');
-                if (!string.Equals(dir, top, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(c.Category)) sb.Append(c.Category).Append('\\');
-                sb.Append(Path.GetFileNameWithoutExtension(c.Source));
+                sb.Append(ClipName(c, sourceRoot));
                 double end = t + c.Duration / speed;
                 AppendSpan(sb, t, end);
                 t = end;
             }
             return sb.ToString();
+        }
+
+        // A clip as the log and the reports name it: its file name, with its subfolder when it is not
+        // directly in the source folder ("产品B\细节").
+        private static string ClipName(PoolClip c, string sourceRoot)
+        {
+            string top = (sourceRoot ?? "").TrimEnd('\\', '/');
+            string dir = (Path.GetDirectoryName(c.Source) ?? "").TrimEnd('\\', '/');
+            string name = Path.GetFileNameWithoutExtension(c.Source);
+            return !string.Equals(dir, top, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(c.Category) ? c.Category + "\\" + name : name;
+        }
+
+        // ---- 单条加效果 (v2.8.5) ----
+
+        // The 成片效果 that apply to one material video on its own: the filter (and its strength) and the
+        // sticker with its place and size; null when neither is chosen.
+        private static EffectOptions EachClipEffects(EffectOptions e)
+        {
+            if (e == null || (string.IsNullOrEmpty(e.Filter) && string.IsNullOrEmpty(e.Sticker))) return null;
+            return new EffectOptions
+            {
+                Filter = e.Filter ?? "",
+                FilterStrength = e.FilterStrength,
+                Sticker = e.Sticker ?? "",
+                StickerX = e.StickerX,
+                StickerY = e.StickerY,
+                StickerSize = e.StickerSize,
+                SubX = e.SubX,
+                SubY = e.SubY,
+                SubSize = e.SubSize,
+                Speed = 1.0,
+                Subtitles = false
+            };
+        }
+
+        // 素材规则 for 单条加效果: 成片不用 videos are left out; 开头不用 means nothing here.
+        private bool DropUnused(List<PoolClip> pool, ClipRules rules)
+        {
+            int unused = 0;
+            try
+            {
+                for (int i = pool.Count - 1; i >= 0; i--)
+                {
+                    if ((rules.Of(pool[i].Source) & ClipRule.NoUse) == 0) continue;
+                    pool.RemoveAt(i);
+                    unused++;
+                }
+            }
+            catch (ClipRulesException ex)
+            {
+                Log(RulesError(ex));
+                return false;
+            }
+            if (unused > 0) Log(string.Format("素材规则：跳过 {0} 个设成「成片不用」的素材。", unused));
+            if (pool.Count == 0)
+            {
+                Log("这个素材目录里没有可以加效果的素材（没有统一好的视频，或都设成了「成片不用」）。");
+                return false;
+            }
+            return true;
+        }
+
+        // One video per material video, in the order Explorer lists them.
+        private List<Plan> EachClipPlans(List<PoolClip> pool)
+        {
+            var clips = new List<PoolClip>();
+            foreach (var c in pool) if (c.Duration > 0) clips.Add(c);
+            clips.Sort((a, b) => NaturalCompare(a.Source, b.Source));
+            var plans = new List<Plan>();
+            foreach (var c in clips)
+            {
+                plans.Add(new Plan
+                {
+                    Index = plans.Count + 1,
+                    Picked = new List<PoolClip> { c },
+                    IntroPath = null,
+                    IntroDuration = 0.0,
+                    TotalDuration = c.Duration
+                });
+            }
+            if (plans.Count == 0) Log("这个素材目录里没有可以加效果的素材。");
+            return plans;
+        }
+
+        // "安装演示.mp4" for 安装演示.mov (two of the same name in different subfolders: the second gets "（2）").
+        private static string EachClipName(PoolClip c)
+        {
+            string name = Path.GetFileNameWithoutExtension(c.Source);
+            foreach (char bad in Path.GetInvalidFileNameChars()) name = name.Replace(bad, '_');
+            if (name.Length == 0) name = "素材";
+            return name + ".mp4";
+        }
+
+        [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int StrCmpLogicalW(string a, string b);
+
+        private static int NaturalCompare(string a, string b)
+        {
+            try
+            {
+                return StrCmpLogicalW(a ?? "", b ?? "");
+            }
+            catch
+            {
+                return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+            }
         }
 
         private static void AppendSpan(StringBuilder sb, double from, double to)
@@ -353,10 +456,16 @@ namespace VideoMixApp
 
         public string Mix(int count, double targetSec, double tolerance, int mixParallel, string sourceRoot, string category, string outputRoot, string introFile, string nameFormat)
         {
-            Log("=== 阶段 2：随机快拼出片 ===");
+            bool each = EachClip;
+            Log(each ? "=== 单条加效果：每个素材单独加滤镜和贴纸，不拼接 ===" : "=== 阶段 2：随机快拼出片 ===");
             LastMade = 0;
             if (_cancel || !EnsureFFmpeg()) return null;
-            EffectOptions fx = Effects != null && Effects.Any ? Effects : null;
+            EffectOptions fx = each ? EachClipEffects(Effects) : (Effects != null && Effects.Any ? Effects : null);
+            if (each && fx == null)
+            {
+                Log("单条加效果：请先在「成片效果」里选一个滤镜或贴纸（变速和字幕在单条加效果里不用）。");
+                return null;
+            }
             double speed = fx != null ? EffectOptions.ValidSpeed(fx.Speed) : 1.0;
             Unified.ResetWritable();
             // 素材规则 are read once, before anything else, and hold for the whole batch.
@@ -389,7 +498,8 @@ namespace VideoMixApp
                 if (manifest == null) return null;
             }
             if (_cancel) return null;
-            string introPath = EnsureIntro(introFile);
+            if (each && !string.IsNullOrEmpty(introFile)) Log("单条加效果不加片头（片头素材只用于快拼）。");
+            string introPath = each ? null : EnsureIntro(introFile);
             if (_cancel) return null;
             double introDur = 0.0;
             if (!string.IsNullOrEmpty(introPath)) introDur = ProbeDuration(introPath);
@@ -413,34 +523,47 @@ namespace VideoMixApp
             {
                 // Before v2.7.0 a history that could not be read (another program holding it) was
                 // skipped, and the batch could repeat earlier combinations.
-                History history = History.Load(AppDir);
-                if (history == null)
+                // 单条加效果 makes no combinations: no history to read or write.
+                History history = null;
+                if (!each)
                 {
-                    Log("错误：历史记录文件 _history\\mix_history.csv 读不出来（可能正被别的程序占用）。为了不出和以前重复的成片，本次没有出片，请稍后再试。");
-                    removeBatch = true;
-                    return null;
+                    history = History.Load(AppDir);
+                    if (history == null)
+                    {
+                        Log("错误：历史记录文件 _history\\mix_history.csv 读不出来（可能正被别的程序占用）。为了不出和以前重复的成片，本次没有出片，请稍后再试。");
+                        removeBatch = true;
+                        return null;
+                    }
+                    Log(string.Format("已载入历史组合记录 {0} 条，本次将避开这些组合。", history.Count));
                 }
-                Log(string.Format("已载入历史组合记录 {0} 条，本次将避开这些组合。", history.Count));
                 var rng = new Random((int)(DateTime.Now.Ticks % int.MaxValue));
                 // Read the folder again: it may have changed while the unify pass ran.
                 List<PoolClip> pool = BuildPool(manifest, sourceRoot, category);
-                if (!ApplyClipRules(pool, rules))
+                if (each ? !DropUnused(pool, rules) : !ApplyClipRules(pool, rules))
                 {
                     removeBatch = true;
                     return null;
                 }
-                var poolPaths = new List<string>();
-                foreach (var c in pool) poolPaths.Add(c.Source);
-                // Combinations recorded while this material lay elsewhere (another drive letter or PC).
-                List<KeyValuePair<string, string>> moved = history.Translations(RatioTag, sourceRoot, poolPaths);
-                List<Plan> plans = BuildMixPlan(pool, count, targetSec, tolerance, introDur, introPath, speed, history, moved, rng);
+                List<Plan> plans;
+                if (each)
+                {
+                    plans = EachClipPlans(pool);
+                }
+                else
+                {
+                    var poolPaths = new List<string>();
+                    foreach (var c in pool) poolPaths.Add(c.Source);
+                    // Combinations recorded while this material lay elsewhere (another drive letter or PC).
+                    List<KeyValuePair<string, string>> moved = history.Translations(RatioTag, sourceRoot, poolPaths);
+                    plans = BuildMixPlan(pool, count, targetSec, tolerance, introDur, introPath, speed, history, moved, rng);
+                }
                 if (plans == null || plans.Count == 0)
                 {
                     removeBatch = true;
                     return null;
                 }
                 var naming = new OutputNaming(nameFormat, product, now, batchNo);
-                int first = naming.NextIndex(productDir);
+                int first = each ? 1 : naming.NextIndex(productDir);
                 var queue = new LinkedList<Concat>();
                 var items = new List<Concat>();
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -452,7 +575,8 @@ namespace VideoMixApp
                     if (!string.IsNullOrEmpty(p.IntroPath) && fx == null) lines.Add(ConcatLine(p.IntroPath));
                     foreach (var c in p.Picked) lines.Add(ConcatLine(c.Path));
                     File.WriteAllLines(listFile, lines, new UTF8Encoding(false));
-                    string name = naming.FileName(first + p.Index - 1, p.TotalDuration);
+                    // 单条加效果: named after its material (a second one of the same name gets "（2）").
+                    string name = each ? EachClipName(p.Picked[0]) : naming.FileName(first + p.Index - 1, p.TotalDuration);
                     string stem = Path.GetFileNameWithoutExtension(name);
                     for (int k = 2; names.Contains(name) || File.Exists(Path.Combine(batchDir, name)); k++) name = stem + "（" + k + "）.mp4";
                     names.Add(name);
@@ -467,7 +591,8 @@ namespace VideoMixApp
                     queue.AddLast(item);
                     items.Add(item);
                 }
-                Log(string.Format("成片命名：{0}（本批第一条：{1}）", naming.Format, queue.First.Value.Name));
+                if (each) Log(string.Format("单条加效果：{0} 个素材各出一条，按素材文件名命名（例如 {1}）。", plans.Count, queue.First.Value.Name));
+                else Log(string.Format("成片命名：{0}（本批第一条：{1}）", naming.Format, queue.First.Value.Name));
                 if (fx != null && !PrepareEffects(items, fx, taskRoot, speed, rng))
                 {
                     removeBatch = true;
@@ -521,20 +646,23 @@ namespace VideoMixApp
                     // video is made in one encode, in which its clips are joined as well.
                     int withFx = 0;
                     foreach (var c in items) if (c.Fx != null) withFx++;
-                    string why = withFx == encodes ? "加成片效果需要编码 {0} 条（拼接和效果在同一次编码里完成）"
+                    string why = each ? "加滤镜和贴纸需要编码 {0} 条"
+                        : withFx == encodes ? "加成片效果需要编码 {0} 条（拼接和效果在同一次编码里完成）"
                         : withFx == 0 ? "提高码率需要重新编码 {0} 条" : "加成片效果或提高码率需要编码 {0} 条";
                     Log(string.Format(why, encodes) + "：" + (hwOn ? string.Format("{0} 同时处理 {1} 条 + CPU 处理其余", HwEncoder.DisplayName(_hw), hwCap)
                         : string.Format("CPU（libx264）同时处理 {0} 条", Math.Min(cpuCap, encodes))));
                 }
                 var okPlans = new List<Plan>();
-                OpenPending();
+                if (!each) OpenPending();
+                bool combosOn = CombosOn && !each;
                 int done = 0;
                 int failedCount = 0;
                 double doneSec = 0;
                 double totalSec = 0;
                 foreach (var p in plans) totalSec += p.TotalDuration;
                 var sw = Stopwatch.StartNew();
-                var report = new List<string> { (fx != null ? "成片,下限秒,上限秒,实际秒,滤镜,贴纸,变速,字幕条数,视频码率kbps" : "成片,下限秒,上限秒,实际秒,视频码率kbps") + ",素材组合" };
+                var report = new List<string> { each ? "成片,素材,实际秒,滤镜,贴纸,视频码率kbps"
+                    : (fx != null ? "成片,下限秒,上限秒,实际秒,滤镜,贴纸,变速,字幕条数,视频码率kbps" : "成片,下限秒,上限秒,实际秒,视频码率kbps") + (combosOn ? ",素材组合" : "") };
                 // 素材组合.txt (v2.8.4): the same, one video after the other, readable without Excel.
                 var combos = new List<KeyValuePair<int, string>>();
                 long lastStatus = -10000;
@@ -686,24 +814,37 @@ namespace VideoMixApp
                         {
                             okPlans.Add(c.Plan);
                             NotePending(c.Plan, sourceRoot, category, targetSec, tolerance);
-                            string row =string.Format(Inv, "{0},{1},{2},{3}", CsvField(c.Name), lo, hi, actual);
-                            if (c.Fx != null)
+                            string row;
+                            if (each)
                             {
-                                row += string.Format(Inv, ",{0},{1},{2},{3}", CsvField(FilterLabel(c.Fx)), CsvField(c.Fx.StickerName ?? "无"),
-                                    EffectOptions.SpeedText(c.Fx.Speed), c.Fx.AssFile != null ? c.Fx.Cues : 0);
+                                row = string.Format(Inv, "{0},{1},{2},{3},{4},{5:0}", CsvField(c.Name), CsvField(ClipName(c.Plan.Picked[0], sourceRoot)), actual,
+                                    CsvField(c.Fx != null ? FilterLabel(c.Fx) : "无"), CsvField(c.Fx != null ? c.Fx.StickerName ?? "无" : "无"), kbps);
                             }
-                            else if (fx != null)
+                            else
                             {
-                                row += ",无,无,1x,0";
+                                row = string.Format(Inv, "{0},{1},{2},{3}", CsvField(c.Name), lo, hi, actual);
+                                if (c.Fx != null)
+                                {
+                                    row += string.Format(Inv, ",{0},{1},{2},{3}", CsvField(FilterLabel(c.Fx)), CsvField(c.Fx.StickerName ?? "无"),
+                                        EffectOptions.SpeedText(c.Fx.Speed), c.Fx.AssFile != null ? c.Fx.Cues : 0);
+                                }
+                                else if (fx != null)
+                                {
+                                    row += ",无,无,1x,0";
+                                }
+                                row += string.Format(Inv, ",{0:0}", kbps);
                             }
-                            row += string.Format(Inv, ",{0:0}", kbps);
-                            string combo = ClipCombo(c.Plan, speed, sourceRoot, introFile);
-                            row += "," + CsvField(combo);
+                            string combo = combosOn ? ClipCombo(c.Plan, speed, sourceRoot, introFile) : null;
+                            if (combo != null)
+                            {
+                                row += "," + CsvField(combo);
+                                combos.Add(new KeyValuePair<int, string>(c.Plan.Index, c.Name + "（" + Seconds(actual) + "秒）\r\n  " + combo));
+                            }
                             report.Add(row);
-                            combos.Add(new KeyValuePair<int, string>(c.Plan.Index, c.Name + "（" + Seconds(actual) + "秒）\r\n  " + combo));
                             string low = MinKbps > 0 && kbps > 0 && kbps < FloorKbps ? "，仍低于要求" : "";
-                            Log(string.Format("  已完成 {0}/{1}: {2}（实际 {3:N1} 秒，视频码率 {4:N0} kbps{5}）", done, plans.Count, c.Name, actual, kbps, low));
-                            Log("    素材组合：" + combo);
+                            string what = each && c.Fx != null ? "，" + FilterLabel(c.Fx) + " · 贴纸 " + (c.Fx.StickerName ?? "无") : "";
+                            Log(string.Format("  已完成 {0}/{1}: {2}（实际 {3:N1} 秒，视频码率 {4:N0} kbps{5}{6}）", done, plans.Count, c.Name, actual, kbps, low, what));
+                            if (combo != null) Log("    素材组合：" + combo);
                         }
                         else
                         {
@@ -714,7 +855,7 @@ namespace VideoMixApp
                                 foreach (string e in c.Task.ErrTail) Log("    ffmpeg: " + e);
                             }
                         }
-                        if (Status != null && encodes == 0) Status(string.Format("快拼出片 {0}/{1} · 已用 {2}", done, plans.Count, FormatSpan(sw.Elapsed)));
+                        if (Status != null && encodes == 0) Status(string.Format("{0} {1}/{2} · 已用 {3}", each ? "单条加效果" : "快拼出片", done, plans.Count, FormatSpan(sw.Elapsed)));
                     }
                     if (encodes > 0 && totalSec > 0)
                     {
@@ -725,7 +866,7 @@ namespace VideoMixApp
                         if (Status != null && sw.ElapsedMilliseconds - lastStatus >= 1000)
                         {
                             lastStatus = sw.ElapsedMilliseconds;
-                            Status(string.Format("快拼出片（{0}）{1}%（{2}/{3}）· 已用 {4} · 预计剩余 {5}", fx != null ? "含效果" : "提高码率", (int)(frac * 100), done, plans.Count, FormatSpan(sw.Elapsed),
+                            Status(string.Format("{0}{1}%（{2}/{3}）· 已用 {4} · 预计剩余 {5}", each ? "单条加效果 " : fx != null ? "快拼出片（含效果）" : "快拼出片（提高码率）", (int)(frac * 100), done, plans.Count, FormatSpan(sw.Elapsed),
                                 frac > 0.02 ? FormatSpan(TimeSpan.FromSeconds(sw.Elapsed.TotalSeconds * (1 - frac) / frac)) : "计算中"));
                         }
                     }
@@ -736,7 +877,7 @@ namespace VideoMixApp
                     return null;
                 }
                 sw.Stop();
-                WriteReport(Path.Combine(batchDir, "生成报告.csv"), report, okPlans.Count > 0);
+                if (ReportOn) WriteReport(Path.Combine(batchDir, "生成报告.csv"), report, okPlans.Count > 0);
                 if (combos.Count > 0)
                 {
                     combos.Sort((a, b) => a.Key.CompareTo(b.Key));
@@ -749,7 +890,11 @@ namespace VideoMixApp
                     WriteText(Path.Combine(batchDir, "素材组合.txt"), text);
                 }
                 // Only combinations that actually produced a video are remembered.
-                if (okPlans.Count > 0 && AppendHistory(okPlans, sourceRoot, category, targetSec, tolerance))
+                if (each)
+                {
+                    ClosePending(true);
+                }
+                else if (okPlans.Count > 0 && AppendHistory(okPlans, sourceRoot, category, targetSec, tolerance))
                 {
                     Log(string.Format("已把 {0} 条组合写入历史记录，以后不会再出现相同组合。", okPlans.Count));
                     ClosePending(true);
@@ -757,7 +902,8 @@ namespace VideoMixApp
                 // Not written: the file stays, the next history read tries to add it.
                 else ClosePending(okPlans.Count == 0);
                 if (failedCount > 0) Log(string.Format("注意：{0} 条成片生成失败，详见上方日志。", failedCount));
-                Log(string.Format("全部完成：{0} 条互不重复成片，总耗时 {1:N1} 秒", okPlans.Count, sw.Elapsed.TotalSeconds));
+                if (each) Log(string.Format("全部完成：{0} 个素材加好滤镜和贴纸，总耗时 {1:N1} 秒", okPlans.Count, sw.Elapsed.TotalSeconds));
+                else Log(string.Format("全部完成：{0} 条互不重复成片，总耗时 {1:N1} 秒", okPlans.Count, sw.Elapsed.TotalSeconds));
                 if (okPlans.Count == 0)
                 {
                     removeBatch = true;

@@ -147,6 +147,12 @@ namespace VideoMixApp
         public int MinKbps;
         // How many videos the last 快拼 made (for the 任务队列).
         public int LastMade;
+        // v2.8.5: 生成报告.csv and 素材组合 (the .txt, its log line and report column) can be turned off.
+        public bool ReportOn = true;
+        public bool CombosOn = true;
+        // v2.8.5 单条加效果: Mix makes one video per material video, with the filter and sticker only
+        // (no joining, no 片头, 变速 or subtitles, no history).
+        public bool EachClip;
 
         // Watchdog limits in milliseconds (fields so the test harness can shorten them): a transcode
         // or concat whose progress has not moved for this long is treated as hung, and a process that

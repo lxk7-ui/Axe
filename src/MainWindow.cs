@@ -834,6 +834,13 @@ namespace VideoMixApp
         private void RunComboCheck()
         {
             _comboTimer.Stop();
+            if (_settings.EachClip)
+            {
+                // No combinations in 单条加效果: say what happens instead.
+                _comboSeq++;
+                SetComboView(new ComboView { Text = "单条加效果：每个素材各出一条，只加滤镜和贴纸" });
+                return;
+            }
             string root = _srcBox.Text.Trim();
             string cat = SelectedCategory();
             int r = Math.Max(0, _ratioCombo.SelectedIndex);
@@ -1057,7 +1064,7 @@ namespace VideoMixApp
             _settings.SourceRoot = _srcBox.Text.Trim();
             _settings.OutputRoot = _outBox.Text.Trim();
             _settings.IntroFile = _introBox.Text.Trim();
-            if (!string.IsNullOrEmpty(_settings.IntroFile) && !File.Exists(_settings.IntroFile))
+            if (!_settings.EachClip && !string.IsNullOrEmpty(_settings.IntroFile) && !File.Exists(_settings.IntroFile))
             {
                 MessageDialog.Show(this, "片头素材文件不存在，请重新选择或清空。");
                 return false;
@@ -1068,29 +1075,33 @@ namespace VideoMixApp
             _settings.Width = RatioW[ratio];
             _settings.Height = RatioH[ratio];
             int n;
-            if (!int.TryParse(_countBox.Text.Trim(), out n) || n <= 0)
-            {
-                MessageDialog.Show(this, "请输入正确的成片数量。");
-                return false;
-            }
-            _settings.Count = n;
             double d;
-            if (!double.TryParse(_durBox.Text.Trim(), out d) || !(d > 0.0))
+            // 单条加效果 uses no 数量 or 时长 (their boxes are disabled then, so they must not block it).
+            if (!_settings.EachClip)
             {
-                MessageDialog.Show(this, "请输入正确的目标时长。");
-                return false;
-            }
-            _settings.DurationSec = d;
-            if (!double.TryParse(_tolBox.Text.Trim(), out d) || d < 0.0)
-            {
-                MessageDialog.Show(this, "请输入正确的浮动秒数（0 或正数）。");
-                return false;
-            }
-            _settings.ToleranceSec = d;
-            if (!(_settings.ToleranceSec < _settings.DurationSec))
-            {
-                MessageDialog.Show(this, "浮动秒数需小于目标时长。");
-                return false;
+                if (!int.TryParse(_countBox.Text.Trim(), out n) || n <= 0)
+                {
+                    MessageDialog.Show(this, "请输入正确的成片数量。");
+                    return false;
+                }
+                _settings.Count = n;
+                if (!double.TryParse(_durBox.Text.Trim(), out d) || !(d > 0.0))
+                {
+                    MessageDialog.Show(this, "请输入正确的目标时长。");
+                    return false;
+                }
+                _settings.DurationSec = d;
+                if (!double.TryParse(_tolBox.Text.Trim(), out d) || d < 0.0)
+                {
+                    MessageDialog.Show(this, "请输入正确的浮动秒数（0 或正数）。");
+                    return false;
+                }
+                _settings.ToleranceSec = d;
+                if (!(_settings.ToleranceSec < _settings.DurationSec))
+                {
+                    MessageDialog.Show(this, "浮动秒数需小于目标时长。");
+                    return false;
+                }
             }
             if (!int.TryParse(_parallelBox.Text.Trim(), out n) || n <= 0)
             {
@@ -1166,7 +1177,44 @@ namespace VideoMixApp
             _mixBtn.Style = (Style)Resources[_busy ? "StopButton" : "PrimaryButton"];
             _mixIcon.Data = Theme.Geo(_busy ? Theme.IconStop : Theme.IconPlay);
             int waiting = WaitingCount();
-            _mixText.Text = _stopping ? "正在停止…" : (_busy ? "停止" : (waiting > 0 ? "开始队列（" + waiting + "）" : "开始快拼"));
+            _mixText.Text = _stopping ? "正在停止…" : (_busy ? "停止" : (waiting > 0 ? "开始队列（" + waiting + "）" : _settings.EachClip ? "开始加效果" : "开始快拼"));
+        }
+
+        private void OutputSwitchesChanged()
+        {
+            _settings.NoReport = _reportCheck.IsChecked != true;
+            _settings.NoCombos = _combosCheck.IsChecked != true;
+            SaveSettings();
+        }
+
+        private void EachModeChanged()
+        {
+            _settings.EachClip = _eachCheck.IsChecked == true;
+            ApplyEachMode();
+            SaveSettings();
+        }
+
+        // 单条加效果 needs no 成片数量, 时长, 浮动秒数, 片头 or 素材组合: those are disabled (and kept for 快拼).
+        private void ApplyEachMode()
+        {
+            bool each = _settings.EachClip;
+            _countBox.IsEnabled = !each;
+            _durBox.IsEnabled = !each;
+            _tolBox.IsEnabled = !each;
+            _introRow.IsEnabled = !each;
+            _combosCheck.IsEnabled = !each;
+            if (_effects != null) _effects.SetFilterStickerOnly(each);
+            UpdateMixButton();
+            RefreshCombos();
+        }
+
+        // 单条加效果 adds the filter and sticker of 成片效果; without either there is nothing to make.
+        private bool EachHasEffects()
+        {
+            if (!_settings.EachClip || !string.IsNullOrEmpty(_settings.Filter) || !string.IsNullOrEmpty(_settings.Sticker)) return true;
+            MessageDialog.Show(this, "单条加效果：请先在右边「成片效果」里选一个滤镜或贴纸。");
+            ShowPage(PageEffects);
+            return false;
         }
 
         private void SetRunningStatus(string s)
@@ -1188,14 +1236,14 @@ namespace VideoMixApp
             {
                 if (!CollectPerformance() || !ConfirmReplace()) return;
                 bool subs = false;
-                foreach (var t in Queue) if (string.IsNullOrEmpty(t.State) && t.Subtitles) subs = true;
+                foreach (var t in Queue) if (string.IsNullOrEmpty(t.State) && t.Subtitles && !t.EachClip) subs = true;
                 if (subs && !SpeechModelForQueue()) return;
                 _oneOff = null;
             }
             else
             {
-                if (!CollectInputs() || !ConfirmReplace()) return;
-                if (_settings.Subtitles && !SpeechModelForQueue()) return;
+                if (!CollectInputs() || !EachHasEffects() || !ConfirmReplace()) return;
+                if (_settings.Subtitles && !_settings.EachClip && !SpeechModelForQueue()) return;
                 _oneOff = Snapshot();
             }
             RunTasks();
@@ -1211,8 +1259,8 @@ namespace VideoMixApp
         // 加入队列: the window's settings as a task at the end of the queue (also while one runs).
         private void QueueAddClick()
         {
-            if (!CollectInputs()) return;
-            if (_settings.Subtitles && !SpeechModelForQueue()) return;
+            if (!CollectInputs() || !EachHasEffects()) return;
+            if (_settings.Subtitles && !_settings.EachClip && !SpeechModelForQueue()) return;
             QueueTask t = Snapshot();
             Queue.Add(t);
             SaveSettings();
@@ -1261,6 +1309,7 @@ namespace VideoMixApp
                 StickerX = s.StickerX,
                 StickerY = s.StickerY,
                 StickerSize = s.StickerSize,
+                EachClip = s.EachClip,
                 State = ""
             };
         }
@@ -1284,15 +1333,16 @@ namespace VideoMixApp
         // Title and detail line of a task: "布基双面胶", "10 条 · 180±40 秒 · 9:16 · 滤镜 随机 · 1.5x".
         private string[] DescribeTask(QueueTask t)
         {
-            var parts = new List<string> { t.Count + " 条", t.DurationSec.ToString("0.#") + "±" + t.ToleranceSec.ToString("0.#") + " 秒" };
+            var parts = t.EachClip ? new List<string> { "单条加效果" }
+                : new List<string> { t.Count + " 条", t.DurationSec.ToString("0.#") + "±" + t.ToleranceSec.ToString("0.#") + " 秒" };
             int r = FindRatioIndex(t.Width, t.Height);
             parts.Add(RatioW[r] == t.Width && RatioH[r] == t.Height ? RatioLabels[r].Split(' ')[0] : t.Width + "x" + t.Height);
             if (!string.IsNullOrEmpty(t.Filter)) parts.Add("滤镜 " + t.Filter);
             if (!string.IsNullOrEmpty(t.Sticker)) parts.Add("贴纸 " + t.Sticker);
             double speed = EffectOptions.ValidSpeed(t.Speed);
-            if (Math.Abs(speed - 1.0) > 0.001) parts.Add(EffectOptions.SpeedText(speed));
-            if (t.Subtitles) parts.Add("字幕");
-            if (!string.IsNullOrEmpty(t.IntroFile)) parts.Add("片头");
+            if (!t.EachClip && Math.Abs(speed - 1.0) > 0.001) parts.Add(EffectOptions.SpeedText(speed));
+            if (!t.EachClip && t.Subtitles) parts.Add("字幕");
+            if (!t.EachClip && !string.IsNullOrEmpty(t.IntroFile)) parts.Add("片头");
             return new[] { MixEngine.ProductName(t.SourceRoot, t.Category), string.Join(" · ", parts.ToArray()) };
         }
 
@@ -1342,8 +1392,9 @@ namespace VideoMixApp
             foreach (var t in Queue)
             {
                 if (!string.IsNullOrEmpty(t.State)) continue;
-                if (t.Width <= 0 || t.Height <= 0 || t.Count <= 0 || !(t.DurationSec > 0) || t.ToleranceSec < 0 || t.ToleranceSec >= t.DurationSec
-                    || string.IsNullOrWhiteSpace(t.SourceRoot) || string.IsNullOrWhiteSpace(t.OutputRoot))
+                // 单条加效果 uses no 数量 or 时长.
+                bool lengths = t.EachClip || (t.Count > 0 && t.DurationSec > 0 && t.ToleranceSec >= 0 && t.ToleranceSec < t.DurationSec);
+                if (t.Width <= 0 || t.Height <= 0 || !lengths || string.IsNullOrWhiteSpace(t.SourceRoot) || string.IsNullOrWhiteSpace(t.OutputRoot))
                 {
                     t.State = "failed";
                     t.Result = "任务设置不完整（数量、时长或目录），请移出队列后重新加入";
@@ -1509,6 +1560,10 @@ namespace VideoMixApp
                 StickerY = t.StickerY,
                 StickerSize = t.StickerSize
             };
+            e.EachClip = t.EachClip;
+            // 生成报告 / 素材组合 as switched now (they are not part of a task).
+            e.ReportOn = !_settings.NoReport;
+            e.CombosOn = !_settings.NoCombos;
             e.Progress = p => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action<int>(pp =>
             {
                 SetProgress(pp);

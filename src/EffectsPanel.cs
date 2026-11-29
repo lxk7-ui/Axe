@@ -326,6 +326,19 @@ namespace VideoMixApp
             get { return _fx; }
         }
 
+        // v2.8.5 单条加效果 uses the filter and sticker only: 变速 and 识别语音配字幕 are shown disabled
+        // (their choices are kept for 快拼).
+        public void SetFilterStickerOnly(bool on)
+        {
+            foreach (var b in _speedButtons)
+            {
+                b.IsEnabled = !on;
+                // (The pill style has no disabled look of its own.)
+                b.Opacity = on ? 0.45 : 1.0;
+            }
+            _subCheck.IsEnabled = !on;
+        }
+
         // Width of the widest 变速 label in bold (the chosen one) at the normal 12 px; measured once.
         private double _speedNeed;
 

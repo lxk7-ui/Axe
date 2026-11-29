@@ -4,7 +4,7 @@ namespace VideoMixApp
 {
     public static class AppInfo
     {
-        public const string Version = "v2.8.4";
+        public const string Version = "v2.8.5";
     }
 
     // The field names below are persisted in manifest.json / settings.json by
@@ -96,6 +96,11 @@ namespace VideoMixApp
         public List<QueueTask> Queue;
         // 背景色 (v2.8.0, a Palette id; absent or unknown means the first scheme).
         public string Theme;
+        // v2.8.5 switches, named so that older settings files (absent = false) keep today's behaviour:
+        // 生成报告 and 素材组合 off, and 单条加效果 (each material video on its own, no joining) on.
+        public bool NoReport;
+        public bool NoCombos;
+        public bool EachClip;
     }
 
     // One 快拼 of the 任务队列 (v2.7.0): the main window's settings when it was added. Runs one after
@@ -123,6 +128,8 @@ namespace VideoMixApp
         public double StickerX;
         public double StickerY;
         public double StickerSize;
+        // 单条加效果 (v2.8.5): each material video gets the filter and sticker on its own, no joining.
+        public bool EachClip;
         // "" = waiting (also after it was stopped: its videos are removed), "running", "done", "failed".
         public string State;
         // Done: the batch folder and how many videos it holds. Failed: why (the last error logged).

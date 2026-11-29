@@ -361,6 +361,11 @@ namespace VideoMixApp
 
         private DropShadowEffect _windowGlow;
         private Chamfer _glowFrame;
+        // v2.8.5 switches and what 单条加效果 turns off.
+        private CheckBox _reportCheck;
+        private CheckBox _combosCheck;
+        private CheckBox _eachCheck;
+        private Grid _introRow;
         private Button _themeBtn;
         private Popup _themePopup;
         private string _statusKey = K.Keep;
@@ -453,7 +458,18 @@ namespace VideoMixApp
                 if (e.OriginalSource == _leftScroll && (e.ViewportHeightChange != 0.0 || e.ExtentHeightChange != 0.0)) FitDensity();
             };
 
-            form.Children.Add(GroupTitle("01", "素材与输出"));
+            // v2.8.5: what besides the videos goes into the batch folder (e.g. a folder imported into 剪映
+            // as a whole is cleaner without them).
+            _reportCheck = TitleSwitch("生成报告", !_settings.NoReport, "在批次文件夹里写生成报告.csv（每条成片的时长、滤镜、贴纸、码率）");
+            _combosCheck = TitleSwitch("素材组合", !_settings.NoCombos, "记下每条成片用的素材和时间段：写进运行日志、生成报告和批次文件夹里的素材组合.txt");
+            _reportCheck.Checked += (s, e) => OutputSwitchesChanged();
+            _reportCheck.Unchecked += (s, e) => OutputSwitchesChanged();
+            _combosCheck.Checked += (s, e) => OutputSwitchesChanged();
+            _combosCheck.Unchecked += (s, e) => OutputSwitchesChanged();
+            var outputSwitches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            outputSwitches.Children.Add(_reportCheck);
+            outputSwitches.Children.Add(_combosCheck);
+            form.Children.Add(GroupTitle("01", "素材与输出", outputSwitches));
             _srcBox = CompactTextBox();
             _srcBox.Text = _shownSource;
             // v2.8.4: only when the folder was changed; leaving the box unchanged used to read the whole
@@ -491,9 +507,14 @@ namespace VideoMixApp
             _introBox.Text = _shownIntro;
             _introBox.TextChanged += (s, e) => RefreshCombos();
             ShowPathEnd(_introBox);
-            form.Children.Add(FormRow("片头素材", 60.0, WithBrowse(_introBox, true)));
+            _introRow = WithBrowse(_introBox, true);
+            form.Children.Add(FormRow("片头素材", 60.0, _introRow));
 
-            form.Children.Add(GroupTitle("02", "成片规格"));
+            // v2.8.5 单条加效果: each material video gets the filter and sticker on its own, no joining.
+            _eachCheck = TitleSwitch("单条加效果（不拼接）", _settings.EachClip, "不拼接：素材目录里每个视频单独加上右边选的滤镜和贴纸，各出一条（按素材文件名命名；变速、字幕、片头不用，不计入历史组合）");
+            _eachCheck.Checked += (s, e) => EachModeChanged();
+            _eachCheck.Unchecked += (s, e) => EachModeChanged();
+            form.Children.Add(GroupTitle("02", "成片规格", _eachCheck));
             _catCombo = CompactCombo();
             RefreshCategories();
             _catCombo.SelectionChanged += (s, e) =>
@@ -585,6 +606,7 @@ namespace VideoMixApp
             _mixBtn.Click += MixClick;
             Grid.SetRow(actions, 1);
             left.Children.Add(actions);
+            ApplyEachMode();
 
             // Right: 成片效果, 任务队列 and 运行日志 as tabs of one card. A task switches to the log; a new log
             // line while another page is shown puts a dot on the 运行日志 tab.
@@ -611,6 +633,7 @@ namespace VideoMixApp
             sideGrid.Children.Add(tabRow);
             _effects = new EffectsPanel(_appDir, CurrentEffects());
             _effects.Changed += EffectsChanged;
+            _effects.SetFilterStickerOnly(_settings.EachClip);
             _effects.SubtitleWanted = () => MixEngine.SubtitleModelReady(_appDir) || DownloadSpeechModel();
             Grid.SetRow(_effects, 1);
             sideGrid.Children.Add(_effects);
@@ -831,7 +854,8 @@ namespace VideoMixApp
         }
 
         // Group heading of the left card: its number in the tech face, the title, a hairline to the edge.
-        private Grid GroupTitle(string number, string text)
+        // extra (v2.8.5): switches at the right end of the title row, where they take no height.
+        private Grid GroupTitle(string number, string text, UIElement extra = null)
         {
             // (v2.7.0: a pixel less above and below, so the 组合 line fits at the smallest window size.)
             var g = new Grid { Margin = new Thickness(0.0, 1.0, 0.0, 3.0) };
@@ -839,6 +863,12 @@ namespace VideoMixApp
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            if (extra != null)
+            {
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(extra, 3);
+                g.Children.Add(extra);
+            }
             var num = new Chamfer { Cut = 4.0, Corners = Cuts.TopRight, BorderThickness = 0.0, Padding = new Thickness(5.0, 0.0, 6.0, 0.0), VerticalAlignment = VerticalAlignment.Center }.Bg(K.AccentSoft);
             num.Child = new TextBlock { Text = number, FontFamily = TechFont, FontSize = 11.0, FontWeight = FontWeights.SemiBold }.Fg(K.Accent);
             g.Children.Add(num);
@@ -856,6 +886,22 @@ namespace VideoMixApp
             Grid.SetColumn(line, 2);
             g.Children.Add(line);
             return g;
+        }
+
+        // A small switch for a title row: an 18 px box pulled into the row's height (negative margin),
+        // so adding it does not make the card taller.
+        private CheckBox TitleSwitch(string text, bool on, string tip)
+        {
+            var c = new CheckBox
+            {
+                IsChecked = on,
+                Style = (Style)Resources["Check"],
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12.0, -3.0, 0.0, -3.0),
+                ToolTip = tip
+            };
+            c.Content = new TextBlock { Text = text, FontSize = 12.0, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(-3.0, 0.0, 0.0, 0.0) }.Fg(K.TextSub);
+            return c;
         }
 
         private TextBox CompactTextBox()
