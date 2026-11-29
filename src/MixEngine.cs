@@ -1704,7 +1704,7 @@ namespace VideoMixApp
         // Since v2.7.0 a line also names the category and the clips by folder and file name (for
         // 已用组合, and so the combination stays known when the material moves, see History); the
         // fingerprint stays the last column, which is all older versions read besides the ratio.
-        private bool AppendHistory(IList<Plan> plans, string sourceRoot, string category, double targetSec, double tolerance)
+        private string HistoryLines(IList<Plan> plans, string sourceRoot, string category, double targetSec, double tolerance)
         {
             var sb = new StringBuilder();
             string now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
@@ -1718,6 +1718,66 @@ namespace VideoMixApp
                   .Append(Csv(category)).Append(',').Append(Csv(string.Join("|", names.ToArray()))).Append(',')
                   .Append(p.Fingerprint).Append('\n');
             }
+            return sb.ToString();
+        }
+
+        // v2.8.4: the combinations of the videos this batch has finished so far, in
+        // _history\pending_<time>_<process>.csv, written to disk at once and held open until the batch
+        // ends. A batch that completes writes them to the history as before and drops the file; a
+        // stopped one drops it with its videos. When Axe is ended in the middle (power loss, a crash,
+        // end task) the finished videos stay in the folder, and History.Load adds the orphaned file to
+        // the history, so later batches do not make them again.
+        private FileStream _pending;
+        private string _pendingPath;
+
+        private void OpenPending()
+        {
+            ClosePending(true);
+            try
+            {
+                if (!Directory.Exists(HistoryDir)) Directory.CreateDirectory(HistoryDir);
+                string name = History.PendingPrefix + DateTime.Now.ToString("yyyyMMdd_HHmmss", Inv) + "_" + Process.GetCurrentProcess().Id.ToString(Inv) + ".csv";
+                _pendingPath = Path.Combine(HistoryDir, name);
+                _pending = new FileStream(_pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            }
+            catch
+            {
+                // A read-only Axe folder: the batch runs as before, recorded at its end only.
+                _pending = null;
+                _pendingPath = null;
+            }
+        }
+
+        private void NotePending(Plan p, string sourceRoot, string category, double targetSec, double tolerance)
+        {
+            if (_pending == null) return;
+            try
+            {
+                byte[] b = new UTF8Encoding(false).GetBytes(HistoryLines(new[] { p }, sourceRoot, category, targetSec, tolerance));
+                _pending.Write(b, 0, b.Length);
+                _pending.Flush(true);
+            }
+            catch
+            {
+            }
+        }
+
+        // drop: delete the file (batch recorded, or stopped); else it stays for History.Load to add.
+        private void ClosePending(bool drop)
+        {
+            if (_pending != null)
+            {
+                try { _pending.Dispose(); } catch { }
+                _pending = null;
+            }
+            if (drop && _pendingPath != null) TryDelete(_pendingPath);
+            _pendingPath = null;
+        }
+
+        private bool AppendHistory(IList<Plan> plans, string sourceRoot, string category, double targetSec, double tolerance)
+        {
+            string lines = HistoryLines(plans, sourceRoot, category, targetSec, tolerance);
+            var sb = new StringBuilder(lines);
             // A combination missing here could be made again later, so a file held for a moment (a
             // second Axe window, a virus scanner, a cloud drive syncing it) is retried.
             for (int attempt = 1; ; attempt++)

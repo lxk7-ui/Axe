@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v2.8.3",
+    [string]$Version = "v2.8.4",
     # Folder of the previous release; ffmpeg, settings.json and the shortcut script are taken from it.
     [string]$BaseDir = (Join-Path (Split-Path $PSScriptRoot) "_axe_original\Axe"),
     [switch]$NoZip,

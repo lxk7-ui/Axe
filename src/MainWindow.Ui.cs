@@ -456,7 +456,12 @@ namespace VideoMixApp
             form.Children.Add(GroupTitle("01", "素材与输出"));
             _srcBox = CompactTextBox();
             _srcBox.Text = _shownSource;
-            _srcBox.LostFocus += (s, e) => RefreshCategories();
+            // v2.8.4: only when the folder was changed; leaving the box unchanged used to read the whole
+            // folder again (status, combinations, preview).
+            _srcBox.LostFocus += (s, e) =>
+            {
+                if (!string.Equals(_srcBox.Text.Trim(), _categoriesOf, StringComparison.OrdinalIgnoreCase)) RefreshCategories();
+            };
             ShowPathEnd(_srcBox);
             Grid srcRow = WithBrowse(_srcBox, false);
             srcRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

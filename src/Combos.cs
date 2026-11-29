@@ -86,16 +86,24 @@ namespace VideoMixApp
         // Read without blocking anyone (a second Axe window may be adding to it) and tried again for a
         // moment. null: the file is there but cannot be read; 快拼 must not make videos then, they
         // could repeat earlier ones.
+        // Combinations of a batch still running (see MixEngine.OpenPending).
+        public const string PendingPrefix = "pending_";
+
         public static History Load(string appDir)
         {
             var h = new History();
             string file = FileOf(appDir);
+            string running = AdoptPending(file);
             string text;
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
-                    if (!File.Exists(file)) return h;
+                    if (!File.Exists(file))
+                    {
+                        text = "";
+                        break;
+                    }
                     using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (var sr = new StreamReader(fs, Encoding.UTF8, true))
                     {
@@ -113,7 +121,87 @@ namespace VideoMixApp
                 }
             }
             foreach (string raw in text.Split('\n')) h.Add(raw.TrimEnd('\r'));
+            foreach (string raw in running.Split('\n')) h.Add(raw.TrimEnd('\r'));
             return h;
+        }
+
+        // Pending files next to the history (v2.8.4). One no batch holds open any more was left by an Axe
+        // that ended in the middle of a batch: its videos are in the output folder, so its combinations
+        // are added to the history and the file removed. One still held belongs to a batch running now
+        // (this window or another): its combinations count as used, nothing is written. Returns those.
+        private static string AdoptPending(string historyFile)
+        {
+            var held = new StringBuilder();
+            string dir = System.IO.Path.GetDirectoryName(historyFile);
+            string[] files;
+            try
+            {
+                if (!Directory.Exists(dir)) return "";
+                files = Directory.GetFiles(dir, PendingPrefix + "*.csv");
+            }
+            catch
+            {
+                return "";
+            }
+            foreach (string p in files)
+            {
+                FileStream own = null;
+                string text = null;
+                try
+                {
+                    // Opening it alone succeeds only when no batch holds it. It stays open (deletable, not
+                    // readable by others) until added, so two readers never add it twice.
+                    own = new FileStream(p, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete);
+                    var buf = new byte[own.Length];
+                    int got = 0;
+                    while (got < buf.Length)
+                    {
+                        int n = own.Read(buf, got, buf.Length - got);
+                        if (n <= 0) break;
+                        got += n;
+                    }
+                    text = new UTF8Encoding(false).GetString(buf, 0, got);
+                }
+                catch (IOException)
+                {
+                    if (own != null) own.Dispose();
+                    try
+                    {
+                        using (var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var sr = new StreamReader(fs, new UTF8Encoding(false), false))
+                        {
+                            held.Append(sr.ReadToEnd()).Append('\n');
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    continue;
+                }
+                catch
+                {
+                    if (own != null) own.Dispose();
+                    continue;
+                }
+                try
+                {
+                    // Whole lines only: power can go while a line is half written.
+                    int end = text.LastIndexOf('\n');
+                    string lines = end >= 0 ? text.Substring(0, end + 1) : "";
+                    if (lines.Length > 0) File.AppendAllText(historyFile, lines, new UTF8Encoding(false));
+                    File.Delete(p);
+                }
+                catch
+                {
+                    // Not written (held for a moment): tried again at the next read; meanwhile used.
+                    held.Append(text).Append('\n');
+                }
+                finally
+                {
+                    own.Dispose();
+                }
+            }
+            return held.ToString();
         }
 
         private void Add(string line)

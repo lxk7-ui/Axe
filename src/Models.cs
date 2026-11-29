@@ -4,7 +4,7 @@ namespace VideoMixApp
 {
     public static class AppInfo
     {
-        public const string Version = "v2.8.3";
+        public const string Version = "v2.8.4";
     }
 
     // The field names below are persisted in manifest.json / settings.json by

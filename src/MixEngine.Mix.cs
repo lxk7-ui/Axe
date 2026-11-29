@@ -246,25 +246,45 @@ namespace VideoMixApp
             return true;
         }
 
-        // The clips of one output in the order they play, each with the time it starts at in the video
-        // ("0:00 a.mp4 | 0:12 b.mp4"), for 生成报告.csv: a clip seen in an output is found in the folder
-        // at once, e.g. to give it a 素材规则. A clip of a subfolder is named with the subfolder.
-        private static string ClipOrder(Plan p, double speed, string sourceRoot)
+        // 素材组合 of one output (v2.8.4): its clips in the order they play, each with the stretch of the
+        // video it fills, "片头：intro（0秒-5秒）+a（5秒-16.5秒）+产品B\d（16.5秒-30秒）". Times are in the
+        // video (片头 at normal speed, the clips after 变速). A clip of a subfolder is named with the
+        // subfolder, so it is found in the folder at once, e.g. to give it a 素材规则. Every boundary is
+        // rounded once, so one clip ends exactly where the next begins.
+        // introFile: the 片头 as chosen (p.IntroPath may be its unified copy in the cache, "intro_<tag>").
+        private static string ClipCombo(Plan p, double speed, string sourceRoot, string introFile)
         {
             var sb = new StringBuilder();
             string top = (sourceRoot ?? "").TrimEnd('\\', '/');
-            double t = p.IntroDuration;
+            double t = 0.0;
+            if (!string.IsNullOrEmpty(p.IntroPath) && p.IntroDuration > 0)
+            {
+                sb.Append("片头：").Append(Path.GetFileNameWithoutExtension(string.IsNullOrEmpty(introFile) ? p.IntroPath : introFile));
+                AppendSpan(sb, 0.0, p.IntroDuration);
+                t = p.IntroDuration;
+            }
             foreach (var c in p.Picked)
             {
-                if (sb.Length > 0) sb.Append(" | ");
-                int sec = (int)Math.Floor(t + 0.05);
-                sb.Append((sec / 60).ToString(Inv)).Append(':').Append((sec % 60).ToString("00", Inv)).Append(' ');
+                if (sb.Length > 0) sb.Append('+');
                 string dir = (Path.GetDirectoryName(c.Source) ?? "").TrimEnd('\\', '/');
-                if (!string.Equals(dir, top, StringComparison.OrdinalIgnoreCase)) sb.Append(c.Category).Append('\\');
-                sb.Append(Path.GetFileName(c.Source));
-                t += c.Duration / speed;
+                if (!string.Equals(dir, top, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(c.Category)) sb.Append(c.Category).Append('\\');
+                sb.Append(Path.GetFileNameWithoutExtension(c.Source));
+                double end = t + c.Duration / speed;
+                AppendSpan(sb, t, end);
+                t = end;
             }
             return sb.ToString();
+        }
+
+        private static void AppendSpan(StringBuilder sb, double from, double to)
+        {
+            sb.Append('（').Append(Seconds(from)).Append("秒-").Append(Seconds(to)).Append("秒）");
+        }
+
+        // One decimal, without a trailing ".0": 0, 11.5, 180.
+        private static string Seconds(double s)
+        {
+            return Math.Round(Math.Max(0.0, s), 1, MidpointRounding.AwayFromZero).ToString("0.#", Inv);
         }
 
         // The 片头 in the unified format: the file itself when it is unified already, else its copy in
@@ -507,13 +527,16 @@ namespace VideoMixApp
                         : string.Format("CPU（libx264）同时处理 {0} 条", Math.Min(cpuCap, encodes))));
                 }
                 var okPlans = new List<Plan>();
+                OpenPending();
                 int done = 0;
                 int failedCount = 0;
                 double doneSec = 0;
                 double totalSec = 0;
                 foreach (var p in plans) totalSec += p.TotalDuration;
                 var sw = Stopwatch.StartNew();
-                var report = new List<string> { (fx != null ? "成片,下限秒,上限秒,实际秒,滤镜,贴纸,变速,字幕条数,视频码率kbps" : "成片,下限秒,上限秒,实际秒,视频码率kbps") + ",素材顺序" };
+                var report = new List<string> { (fx != null ? "成片,下限秒,上限秒,实际秒,滤镜,贴纸,变速,字幕条数,视频码率kbps" : "成片,下限秒,上限秒,实际秒,视频码率kbps") + ",素材组合" };
+                // 素材组合.txt (v2.8.4): the same, one video after the other, readable without Excel.
+                var combos = new List<KeyValuePair<int, string>>();
                 long lastStatus = -10000;
                 var memory = new MemoryGate();
                 long lastLook = -1;
@@ -662,7 +685,8 @@ namespace VideoMixApp
                         if (problem == null)
                         {
                             okPlans.Add(c.Plan);
-                            string row = string.Format(Inv, "{0},{1},{2},{3}", CsvField(c.Name), lo, hi, actual);
+                            NotePending(c.Plan, sourceRoot, category, targetSec, tolerance);
+                            string row =string.Format(Inv, "{0},{1},{2},{3}", CsvField(c.Name), lo, hi, actual);
                             if (c.Fx != null)
                             {
                                 row += string.Format(Inv, ",{0},{1},{2},{3}", CsvField(FilterLabel(c.Fx)), CsvField(c.Fx.StickerName ?? "无"),
@@ -673,10 +697,13 @@ namespace VideoMixApp
                                 row += ",无,无,1x,0";
                             }
                             row += string.Format(Inv, ",{0:0}", kbps);
-                            row += "," + CsvField(ClipOrder(c.Plan, speed, sourceRoot));
+                            string combo = ClipCombo(c.Plan, speed, sourceRoot, introFile);
+                            row += "," + CsvField(combo);
                             report.Add(row);
+                            combos.Add(new KeyValuePair<int, string>(c.Plan.Index, c.Name + "（" + Seconds(actual) + "秒）\r\n  " + combo));
                             string low = MinKbps > 0 && kbps > 0 && kbps < FloorKbps ? "，仍低于要求" : "";
                             Log(string.Format("  已完成 {0}/{1}: {2}（实际 {3:N1} 秒，视频码率 {4:N0} kbps{5}）", done, plans.Count, c.Name, actual, kbps, low));
+                            Log("    素材组合：" + combo);
                         }
                         else
                         {
@@ -710,9 +737,25 @@ namespace VideoMixApp
                 }
                 sw.Stop();
                 WriteReport(Path.Combine(batchDir, "生成报告.csv"), report, okPlans.Count > 0);
+                if (combos.Count > 0)
+                {
+                    combos.Sort((a, b) => a.Key.CompareTo(b.Key));
+                    var text = new List<string> { "每条成片用了哪些素材，括号里是这段素材在成片里的时间（秒）。", "" };
+                    foreach (var kv in combos)
+                    {
+                        text.Add(kv.Value);
+                        text.Add("");
+                    }
+                    WriteText(Path.Combine(batchDir, "素材组合.txt"), text);
+                }
                 // Only combinations that actually produced a video are remembered.
                 if (okPlans.Count > 0 && AppendHistory(okPlans, sourceRoot, category, targetSec, tolerance))
+                {
                     Log(string.Format("已把 {0} 条组合写入历史记录，以后不会再出现相同组合。", okPlans.Count));
+                    ClosePending(true);
+                }
+                // Not written: the file stays, the next history read tries to add it.
+                else ClosePending(okPlans.Count == 0);
                 if (failedCount > 0) Log(string.Format("注意：{0} 条成片生成失败，详见上方日志。", failedCount));
                 Log(string.Format("全部完成：{0} 条互不重复成片，总耗时 {1:N1} 秒", okPlans.Count, sw.Elapsed.TotalSeconds));
                 if (okPlans.Count == 0)
@@ -732,6 +775,9 @@ namespace VideoMixApp
                     TryDelete(c.Part);
                 }
                 try { Directory.Delete(taskRoot, true); } catch { }
+                // Stopped: the videos go, and their combinations with them. An error in the middle
+                // leaves the finished videos, and their pending combinations for the next history read.
+                ClosePending(removeBatch);
                 if (removeBatch) RemoveBatch(produced, batchDir, productDir, productDirExisted);
             }
         }
@@ -937,7 +983,11 @@ namespace VideoMixApp
             string audio;
             sb.Append("-filter_complex \"").Append(EffectGraph(c, hw, threads, out audio)).Append("\" ");
             sb.Append("-map \"[vout]\" -map ").Append(audio).Append(' ');
-            sb.Append("-max_muxing_queue_size 4096 ").Append(BuildEncodeArgs(hw, threads, c.AbrKbps)).Append(" -movflags +faststart \"").Append(c.Part).Append('"');
+            // v2.8.4: sound that no filter touched (no 变速, no 片头 joined in the graph) is copied, as
+            // stream-copy 快拼 does: the unified clips' sound is already in the output format. Saves an
+            // AAC encode (about 1.6 CPU seconds per 3 minutes) and a generation of sound quality.
+            bool copyAudio = !audio.StartsWith("\"", StringComparison.Ordinal);
+            sb.Append("-max_muxing_queue_size 4096 ").Append(BuildEncodeArgs(hw, threads, c.AbrKbps, 0, copyAudio)).Append(" -movflags +faststart \"").Append(c.Part).Append('"');
             return sb.ToString();
         }
 
@@ -1066,6 +1116,29 @@ namespace VideoMixApp
                 catch (Exception ex)
                 {
                     Log("生成报告写入失败（成片不受影响）：" + ex.Message);
+                    return;
+                }
+            }
+        }
+
+        // 素材组合.txt: Windows line ends and a BOM, so every Notepad shows it right. Retried like the
+        // report and else only logged.
+        private void WriteText(string path, List<string> lines)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.WriteAllText(path, string.Join("\r\n", lines.ToArray()), new UTF8Encoding(true));
+                    return;
+                }
+                catch (IOException) when (attempt < 6)
+                {
+                    Thread.Sleep(250 * attempt);
+                }
+                catch (Exception ex)
+                {
+                    Log("素材组合.txt 写入失败（成片不受影响）：" + ex.Message);
                     return;
                 }
             }

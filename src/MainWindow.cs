@@ -144,7 +144,7 @@ namespace VideoMixApp
                 // v2.8.3: not while a task runs. Every switch back to Axe read the whole folder again,
                 // while 规格统一 was replacing those very files; the task refreshes it when it ends.
                 if (_busy) return;
-                RefreshUnify();
+                RefreshCategories();
                 _effects.RefreshAssets();
             };
             int ratio = Math.Max(0, _ratioCombo.SelectedIndex);
@@ -674,27 +674,41 @@ namespace VideoMixApp
             if (dlg.ShowDialog() == true) target.Text = dlg.FileName;
         }
 
-        // Rebuilds the 素材分类 list from the folder currently typed in 素材目录.
+        // The 素材目录 the 素材分类 list was last built for.
+        private string _categoriesOf;
+
+        // Rebuilds the 素材分类 list from the folder currently typed in 素材目录. v2.8.4: also when coming
+        // back to Axe (product folders added in Explorer show up); the list is only rebuilt when the
+        // folders differ, so the choice is not reset and nothing is read again for nothing.
         private void RefreshCategories()
         {
-            string keep = _catCombo.SelectedItem as string;
-            if (string.IsNullOrEmpty(keep) || keep == "全部素材") keep = _settings.Category;
-            _catCombo.Items.Clear();
-            _catCombo.Items.Add("全部素材");
             string root = _srcBox != null ? _srcBox.Text.Trim() : _shownSource;
+            var names = new List<string> { "全部素材" };
             try
             {
                 if (Directory.Exists(root))
                 {
                     foreach (var d in new DirectoryInfo(root).GetDirectories())
                     {
-                        if (!MixEngine.IsSystemFolder(d)) _catCombo.Items.Add(d.Name);
+                        if (!MixEngine.IsSystemFolder(d)) names.Add(d.Name);
                     }
                 }
             }
             catch
             {
             }
+            bool same = _categoriesOf != null && string.Equals(root, _categoriesOf, StringComparison.OrdinalIgnoreCase) && names.Count == _catCombo.Items.Count;
+            for (int i = 0; same && i < names.Count; i++) same = names[i] == _catCombo.Items[i] as string;
+            _categoriesOf = root;
+            if (same)
+            {
+                RefreshUnify();
+                return;
+            }
+            string keep = _catCombo.SelectedItem as string;
+            if (string.IsNullOrEmpty(keep) || keep == "全部素材") keep = _settings.Category;
+            _catCombo.Items.Clear();
+            foreach (string n in names) _catCombo.Items.Add(n);
             if (string.IsNullOrEmpty(keep))
             {
                 _catCombo.SelectedIndex = 0;
